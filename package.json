@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "vite build --watch",
     "build": "vite build",
-    "generate-icons": "node scripts/generate-icons.mjs"
+    "generate-icons": "node scripts/generate-icons.mjs",
+    "install-native-host": "bash scripts/install-native-host.sh"
   },
   "devDependencies": {
     "@crxjs/vite-plugin": "^2.0.0-beta.27",

@@ -53,7 +53,10 @@ function App() {
   return (
     <div className="w-80">
       <header className="flex items-center gap-2 px-4 py-3 bg-primary text-primary-content">
-        <h1 className="text-base font-semibold">Chrome Robot</h1>
+        <h1 className="text-base font-semibold flex flex-row gap-2">
+          <img src="/icon256.png" alt="Chrome Robot" className="size-6" />
+          Chrome Robot
+        </h1>
       </header>
 
       <main className="p-4 flex flex-col gap-4">
