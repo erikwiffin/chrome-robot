@@ -22,7 +22,7 @@
       "js": ["src/content/content.ts"]
     }
   ],
-  "permissions": ["storage", "activeTab", "contextMenus"],
+  "permissions": ["storage", "activeTab", "contextMenus", "nativeMessaging"],
   "host_permissions": ["https://api.anthropic.com/*"],
   "icons": {
     "16": "public/icon16.png",

@@ -43,12 +43,41 @@ chrome.runtime.onInstalled.addListener(() => {
       contexts: ['all'],
     })
   })
+
+  chrome.contextMenus.remove('open-in-firefox', () => {
+    void chrome.runtime.lastError
+    chrome.contextMenus.create({
+      id: 'open-in-firefox',
+      title: 'Open in Firefox',
+      contexts: ['page'],
+    })
+  })
 })
 
 // Open element picker when context menu item is clicked
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId !== 'convert-to-markdown' || !tab?.id) return
-  void sendToTab(tab.id, { type: 'ENTER_PICKER_MODE' })
+  if (info.menuItemId === 'convert-to-markdown') {
+    if (!tab?.id) return
+    void sendToTab(tab.id, { type: 'ENTER_PICKER_MODE' })
+  }
+
+  if (info.menuItemId === 'open-in-firefox') {
+    const url = info.pageUrl
+    if (!url) return
+    chrome.runtime.sendNativeMessage(
+      'com.chrome_robot.firefox_opener',
+      { url },
+      (response) => {
+        if (chrome.runtime.lastError) {
+          console.error('[Chrome Robot] Native messaging error:', chrome.runtime.lastError.message)
+          return
+        }
+        if (response && !response.success) {
+          console.error('[Chrome Robot] Firefox opener error:', response.error)
+        }
+      }
+    )
+  }
 })
 
 // Handle messages from content scripts and popup

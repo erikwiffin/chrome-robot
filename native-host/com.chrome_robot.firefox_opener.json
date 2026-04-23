@@ -1,0 +1,7 @@
+{
+  "name": "com.chrome_robot.firefox_opener",
+  "description": "Opens URLs in Firefox for Chrome Robot extension",
+  "path": "/PATH/TO/firefox-opener.sh",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://EXTENSION_ID/"]
+}
