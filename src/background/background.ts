@@ -55,7 +55,7 @@ chrome.runtime.onInstalled.addListener(() => {
     chrome.contextMenus.create({
       id: "open-in-firefox",
       title: "Open in Firefox",
-      contexts: ["page"],
+      contexts: ["all"],
     });
   });
 });
