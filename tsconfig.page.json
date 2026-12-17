@@ -6,5 +6,5 @@
     "jsx": "react-jsx",
     "types": ["chrome", "vite/client"]
   },
-  "include": ["src/content", "src/options", "src/shared"]
+  "include": ["src/content", "src/options", "src/details", "src/shared"]
 }

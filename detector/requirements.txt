@@ -1,0 +1,6 @@
+# Runtime for the AI-text detector native host (installed into its own venv
+# by scripts/install-detector.sh). torch uses Apple's Metal (MPS) on macOS.
+torch>=2.6
+transformers>=5.21
+huggingface_hub>=1.0
+safetensors

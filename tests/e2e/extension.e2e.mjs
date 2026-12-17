@@ -4,6 +4,10 @@
 //
 //   npm run build && CHROME_PATH=/path/to/chromium npm run test:e2e
 //
+// The AI-text detector is checked against a stand-in native host with a
+// fixed score. Set DETECTOR_HOST to an installed launcher (see
+// scripts/install-detector.sh) to run the real model instead.
+//
 // Needs Chromium or Chrome for Testing: branded Google Chrome no longer
 // loads unpacked extensions from automation.
 import puppeteer from "puppeteer-core";
@@ -52,6 +56,18 @@ const pageUrl = `http://127.0.0.1:${server.address().port}/`;
 const profile = path.join(outDir, "profile");
 fs.mkdirSync(path.join(profile, "Default"), { recursive: true });
 fs.writeFileSync(path.join(profile, "Default", "Preferences"), JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false, directory_upgrade: true } }));
+// Chromium reads per-profile native messaging hosts from <user-data-dir>/NativeMessagingHosts.
+const fakeHost = path.join(outDir, "fake-detector-host.sh");
+fs.writeFileSync(fakeHost, `#!/bin/bash\nexec python3 "${path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-detector-host.py")}" "$@"\n`, { mode: 0o755 });
+const detectorHost = process.env.DETECTOR_HOST ?? fakeHost;
+const registerDetector = (extId) => {
+  const dir = path.join(profile, "NativeMessagingHosts");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "com.chrome_robot.ai_detector.json"), JSON.stringify({
+    name: "com.chrome_robot.ai_detector", description: "e2e", path: detectorHost, type: "stdio",
+    allowed_origins: [`chrome-extension://${extId}/`],
+  }));
+};
 const browser = await puppeteer.launch({
   userDataDir: profile,
   executablePath,
@@ -111,7 +127,7 @@ try {
     const page = await browser.newPage();
     await page.goto(pageUrl);
     const tabId = await sw.evaluate(async (url) => (await chrome.tabs.query({ url })).at(-1).id, pageUrl);
-    const file = manifest.web_accessible_resources[0].resources[0];
+    const file = manifest.web_accessible_resources[0].resources.find((r) => r.includes("picker"));
     await sw.evaluate((tabId, file) => chrome.scripting.executeScript({ target: { tabId }, files: [file] }), tabId, file);
     return { page, tabId, file };
   }
@@ -169,6 +185,52 @@ try {
     try { await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [file] }); return "no error"; } catch (e) { return String(e); }
   }, file);
   check("chrome:// pages reject injection (handled by flashError)", err !== "no error", err);
+
+  // AI-text detection: inject into a page with a selection, as the menu click does.
+  registerDetector(extId);
+  const real = !!process.env.DETECTOR_HOST;
+  const prose = "Four score and seven years ago our fathers brought forth on this continent, a new nation, conceived in Liberty, and dedicated to the proposition that all men are created equal. ".repeat(3);
+  const dpage = await browser.newPage();
+  await dpage.goto(pageUrl);
+  await dpage.evaluate((prose) => {
+    const p = document.createElement("p");
+    p.id = "prose";
+    p.textContent = prose;
+    document.body.append(p);
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  }, prose);
+  await dpage.bringToFront();
+  const dtab = await sw.evaluate(async (url) => (await chrome.tabs.query({ url })).at(-1).id, pageUrl);
+  const detectFile = manifest.web_accessible_resources[0].resources.find((r) => r.includes("detect"));
+  await sw.evaluate((tabId, file) => chrome.scripting.executeScript({ target: { tabId }, files: [file] }), dtab, detectFile);
+  check("detect card appears", await dpage.waitForSelector("chrome-robot-detector", { timeout: 5000 }).then(() => true, () => false));
+  let record;
+  for (let i = 0; i < 600 && !record; i++) {
+    record = Object.values(await sw.evaluate(() => chrome.storage.session.get(null))).find((r) => r?.output);
+    if (!record) await new Promise((r) => setTimeout(r, 100));
+  }
+  check("detection stored with the selected text", record?.text?.trim() === prose.trim(), record?.text?.slice(0, 40));
+  const logit = record?.output?.overall?.logit;
+  check(real ? "real model scores the Gettysburg Address as human" : "stand-in host's logit comes through", real ? logit < 9.3 : Math.abs(logit - 12.5) < 1e-6, String(logit));
+  const details = await browser.newPage();
+  await details.goto(`chrome-extension://${extId}/src/details/details.html#${record?.id}`);
+  await details.waitForSelector("[data-testid=likelihood]");
+  const shown = await details.$eval("[data-testid=likelihood]", (el) => el.textContent);
+  const raw = JSON.parse(await details.$eval("[data-testid=raw-output]", (el) => el.textContent));
+  check("details page shows the likelihood", real ? /%$/.test(shown) : shown === "96.1%", shown);
+  check("details page shows the full raw output", raw.overall.logit === logit && raw.chunks.length === record.output.chunks.length);
+  await details.close();
+
+  const opts = await browser.newPage();
+  await opts.goto(`chrome-extension://${extId}/src/options/options.html`);
+  await opts.waitForSelector("xpath/.//button[contains(., 'Check detector')]");
+  await (await opts.$("xpath/.//button[contains(., 'Check detector')]")).click();
+  await opts.waitForSelector("#detector-status", { timeout: 60000 });
+  const status = await opts.$eval("#detector-status", (el) => el.textContent);
+  check("options page reports the detector", real ? /^Installed/.test(status) : /model is missing|^Installed/.test(status), status);
 } catch (e) {
   console.log("ERROR", e);
   results.push(false);

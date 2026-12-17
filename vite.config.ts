@@ -10,5 +10,7 @@ export default defineConfig(({ mode }) => ({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: mode !== "production",
+    // Pages the manifest doesn't name: crxjs only builds the ones it does.
+    rollupOptions: { input: { details: "src/details/details.html" } },
   },
 }));

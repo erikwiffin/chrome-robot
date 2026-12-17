@@ -1,17 +1,33 @@
-// Typed request/response messaging between the content script and the
-// background service worker. Every message type is declared once, here.
+// Typed request/response messaging between the content scripts, extension
+// pages and the background service worker. Every message type is declared
+// once, here.
+
+import type { DetectorStatus, Interpretation } from "./detection";
 
 export type Result<T extends object = object> =
   | ({ ok: true } & T)
   | { ok: false; error: string };
 
 export type ConvertResult = Result<{ filename: string; truncated: boolean }>;
+export type DetectResult = Result<{ id: string; words: number; chunks: number; flaggedChunks: number; interpretation: Interpretation }>;
 
 /** Messages sent to the background service worker. */
 interface MessageMap {
   "convert-element": {
     request: { html: string; pageTitle: string };
     response: ConvertResult;
+  };
+  "detect-text": {
+    request: { text: string; pageTitle: string; pageUrl: string };
+    response: DetectResult;
+  };
+  "open-detection-details": {
+    request: { id: string };
+    response: Result;
+  };
+  "detector-status": {
+    request: object;
+    response: Result<{ status: DetectorStatus }>;
   };
 }
 

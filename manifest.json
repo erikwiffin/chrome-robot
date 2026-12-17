@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Chrome Robot",
   "version": "0.2.0",
-  "description": "Convert page elements to Markdown with Claude, and open pages in Firefox.",
+  "description": "Convert page elements to Markdown with Claude, detect AI-written text locally, and open pages in Firefox.",
   "action": {
     "default_icon": {
       "16": "icon16.png",

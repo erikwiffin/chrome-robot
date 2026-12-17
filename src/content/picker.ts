@@ -4,6 +4,7 @@
 import { errorMessage, sendToBackground, type ConvertResult } from "../shared/messages";
 import { cleanHtml } from "./clean-html";
 import { Overlay } from "./overlay";
+import { withTimeout } from "./timeout";
 
 declare global {
   interface Window {
@@ -35,7 +36,7 @@ export class Picker {
   constructor(
     private readonly win: Window = window,
     private readonly convert: (html: string, title: string) => Promise<ConvertResult> = (html, pageTitle) =>
-      withTimeout(sendToBackground({ type: "convert-element", html, pageTitle }), CONVERT_TIMEOUT_MS),
+      withTimeout(sendToBackground({ type: "convert-element", html, pageTitle }), CONVERT_TIMEOUT_MS, "Timed out waiting for the conversion."),
   ) {}
 
   get currentState(): State {
@@ -140,22 +141,6 @@ export class Picker {
 
 function isElement(target: EventTarget | null): target is Element {
   return (target as Node | null)?.nodeType === Node.ELEMENT_NODE;
-}
-
-export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Timed out waiting for the conversion.")), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err: unknown) => {
-        clearTimeout(timer);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      },
-    );
-  });
 }
 
 // Entry point when injected. The first injection creates the picker;

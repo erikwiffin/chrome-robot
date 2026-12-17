@@ -2,11 +2,13 @@
 // Routes browser events to features. Every listener must be registered
 // synchronously at the top level so it survives service worker restarts.
 
+import detectScript from "../content/detect.ts?script&iife";
 import pickerScript from "../content/picker.ts?script&iife";
 import { errorMessage, handleMessages } from "../shared/messages";
 import { getSettings } from "../shared/settings";
 import { clearError, flashError } from "./badge";
 import { openInFirefox } from "./features/firefox";
+import { detectorStatus, detectText, openDetails } from "./features/detect";
 import { convertElement } from "./features/markdown";
 import { MENU, registerMenus } from "./menus";
 
@@ -16,6 +18,9 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   switch (info.menuItemId) {
     case MENU.convertToMarkdown:
       void startPicker(tab?.id);
+      break;
+    case MENU.detectAiText:
+      void startDetection(tab?.id, info.frameId);
       break;
     case MENU.openPageInFirefox:
       void openInFirefox(info.pageUrl, tab?.id);
@@ -32,6 +37,9 @@ chrome.action.onClicked.addListener(() => {
 
 handleMessages({
   "convert-element": ({ html, pageTitle }) => convertElement(html, pageTitle),
+  "detect-text": ({ text, pageTitle, pageUrl }) => detectText(text, pageTitle, pageUrl),
+  "open-detection-details": ({ id }, sender) => openDetails(id, sender.tab?.id),
+  "detector-status": () => detectorStatus(),
 });
 
 async function startPicker(tabId: number | undefined): Promise<void> {
@@ -43,6 +51,16 @@ async function startPicker(tabId: number | undefined): Promise<void> {
   }
   try {
     await chrome.scripting.executeScript({ target: { tabId }, files: [pickerScript] });
+    await clearError(tabId);
+  } catch (err) {
+    await flashError(tabId, `Can't run on this page (${errorMessage(err)})`);
+  }
+}
+
+async function startDetection(tabId: number | undefined, frameId: number | undefined): Promise<void> {
+  if (tabId === undefined) return;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId ?? 0] }, files: [detectScript] });
     await clearError(tabId);
   } catch (err) {
     await flashError(tabId, `Can't run on this page (${errorMessage(err)})`);
