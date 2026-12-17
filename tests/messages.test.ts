@@ -5,7 +5,7 @@ import { installChromeStub } from "./chrome-stub";
 afterEach(() => vi.unstubAllGlobals());
 
 // Handlers for the message types these tests don't exercise.
-const others = () => ({ "detect-text": vi.fn(), "open-detection-details": vi.fn(), "detector-status": vi.fn() });
+const others = () => ({ "detect-text": vi.fn(), "open-detection-details": vi.fn(), "explain-detection": vi.fn(), "detector-status": vi.fn() });
 
 describe("handleMessages", () => {
   it("routes a known message to its handler and replies with the result", async () => {

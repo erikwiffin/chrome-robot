@@ -2,7 +2,7 @@
 // pages and the background service worker. Every message type is declared
 // once, here.
 
-import type { DetectorStatus, Interpretation } from "./detection";
+import type { DetectorStatus, Explanation, Interpretation } from "./detection";
 
 export type Result<T extends object = object> =
   | ({ ok: true } & T)
@@ -24,6 +24,10 @@ interface MessageMap {
   "open-detection-details": {
     request: { id: string };
     response: Result;
+  };
+  "explain-detection": {
+    request: { id: string };
+    response: Result<{ explanation: Explanation }>;
   };
   "detector-status": {
     request: object;

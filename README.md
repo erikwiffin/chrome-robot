@@ -23,14 +23,14 @@ Then load it in Chrome:
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Click **Load unpacked** and choose this project's `dist/` folder.
-3. Click the toolbar icon to open the options page, and add your Anthropic API key
+3. Click the toolbar icon to open the sidebar, go to **Settings**, and add your Anthropic API key
    (create one in the [Claude Console](https://platform.claude.com/settings/keys)).
    You can also pick the conversion model there. The default is Claude Haiku 5.5.
 
 ### Detect AI text (optional, macOS or Linux)
 
 Needs [uv](https://docs.astral.sh/uv/) (`brew install uv`) or Python 3.11+. Copy the
-extension ID from `chrome://extensions` (the options page also shows the full command), then:
+extension ID from `chrome://extensions` (the sidebar's Settings tab also shows the full command), then:
 
 ```bash
 npm run install-detector -- <EXTENSION_ID>
@@ -42,7 +42,7 @@ and registers a native messaging host. It also downloads the model (4.1 GB, pinn
 commit) into the standard Hugging Face cache, so other tools can reuse it. The cache is
 `$HF_HUB_CACHE`, or `$HF_HOME/hub`, or `~/.cache/huggingface/hub`, and the installer bakes
 the resolved path into the host's launcher. After installing, use **Check detector** on the
-options page to confirm it works.
+sidebar's Settings tab to confirm it works.
 
 ### Open in Firefox (optional, macOS only)
 
@@ -63,10 +63,23 @@ so run the install again if you move the project.
   the download. If the output hit the model's length limit, the partial file is still
   saved, with a note at the end, and you get a warning.
 - **Detect AI text**: select text, right-click it and choose *Detect AI text*. A card
-  shows the **AI likelihood** and a verdict. *Show details* opens a page with everything
-  the model returned: raw logits and probabilities per chunk, the text shaded by chunk,
-  normalization, model, device, timing and the raw JSON. The first check loads the model
-  (a few seconds). It stays loaded for 15 minutes after the last check.
+  shows the **AI likelihood** and a verdict. *Show details* opens the sidebar, which has
+  everything the model returned: raw logits and probabilities per chunk, normalization,
+  model, device, timing and the raw JSON. An open sidebar follows each new check, and
+  keeps the last 10 until the browser closes. The first check loads the model (a few
+  seconds). After 10 minutes without a check, the detector process exits and frees its
+  memory (about 5 GB); the next check starts it again.
+
+  The sidebar highlights the text in two ways:
+  - **Explain with the model** re-scores each chunk with one sentence left out (one
+    model pass per sentence). Sentences whose removal lowers the score are shaded red
+    (they push towards AI), and those that raise it are shaded green. *What drives the
+    score* lists the strongest ones; click one to jump to it.
+  - **Writing cues** underline GPTTrace's pattern checks (`src/vendor/gpttrace`, MIT),
+    many taken from Wikipedia's *Signs of AI writing*: "delve", "plays a pivotal role",
+    "not just X, but Y", leftover chatbot phrases, invisible characters, and so on. There
+    are also sentence statistics such as burstiness. They are hints only: on GPTTrace's
+    data they reach an AUC of about 0.8, so the score never uses them.
 
   The likelihood is calibrated to keep false positives down. The model's raw softmax
   flags a lot of human writing, especially formal prose by non-native writers. So the
@@ -99,7 +112,7 @@ automation.
 
 - **Service worker**: `chrome://extensions` → Chrome Robot → *Inspect views: service worker*
 - **Picker**: DevTools on the page you're picking from
-- **Options page**: right-click it → *Inspect*
+- **Sidebar**: right-click inside it → *Inspect*
 
 ## How it works
 
@@ -122,8 +135,8 @@ src/
 ├── lib/
 │   ├── anthropic.ts         Claude call (streaming, truncation, errors)
 │   └── filename.ts          Safe download names
-├── options/                 Options page (React + DaisyUI)
-├── details/                 AI-text check details page
+├── sidepanel/               Sidebar (React + DaisyUI): AI check view, settings
+├── vendor/gpttrace/         GPTTrace's writing-cue checks (MIT, unchanged)
 └── shared/
     ├── messages.ts          Typed messages between content scripts, pages and background
     ├── detection.ts         Detector output types, calibration and verdicts

@@ -64,16 +64,37 @@ describe("DetectorHost", () => {
     const p = host.request({ type: "status" });
     ports[0].drop("Specified native messaging host not found.");
     await expect(p).rejects.toThrow(`npm run install-detector -- ${EXT_ID}`);
+    expect(ports).toHaveLength(1); // not retried
   });
 
-  it("reconnects after the host exits", async () => {
-    const first = host.request({ type: "status" });
+  it("retries once on a new process when the host has exited (e.g. its own idle exit)", async () => {
+    const p = host.request({ type: "status" });
     ports[0].drop("Native host has exited.");
-    await expect(first).rejects.toThrow(/stopped unexpectedly/);
+    await Promise.resolve();
+    expect(ports).toHaveLength(2);
+    expect(ports[1].posted[0]).toMatchObject({ type: "status", id: 2 });
+    ports[1].reply({ id: 2, ok: true, result: "ok" });
+    expect(await p).toBe("ok");
+  });
+
+  it("gives up if the new process exits too", async () => {
+    const p = host.request({ type: "status" });
+    ports[0].drop("Native host has exited.");
+    await Promise.resolve();
+    ports[1].drop("Native host has exited.");
+    await expect(p).rejects.toThrow(/stopped unexpectedly/);
+    expect(ports).toHaveLength(2);
+  });
+
+  it("starts a new process for the next request after an idle exit", async () => {
+    const first = host.request({ type: "status" });
+    ports[0].reply({ id: 1, ok: true, result: "a" });
+    await first;
+    ports[0].drop("Native host has exited."); // nothing in flight: no error
     const second = host.request({ type: "status" });
     expect(ports).toHaveLength(2);
-    ports[1].reply({ id: 2, ok: true, result: "ok" });
-    expect(await second).toBe("ok");
+    ports[1].reply({ id: 2, ok: true, result: "b" });
+    expect(await second).toBe("b");
   });
 
   it("times out and drops the port so the next request starts fresh", async () => {

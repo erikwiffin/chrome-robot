@@ -1,11 +1,14 @@
 import {
-  DETAILS_PAGE,
   interpret,
   RECORD_PREFIX,
   recordKey,
+  SELECTED_KEY,
   THRESHOLDS,
+  VIEW_KEY,
   type DetectionRecord,
   type DetectorStatus,
+  type Explanation,
+  type SidebarView,
 } from "../../shared/detection";
 import { errorMessage, type DetectResult, type Result } from "../../shared/messages";
 import { DetectorHost } from "./detector-host";
@@ -28,6 +31,7 @@ export async function detectText(text: string, pageTitle: string, pageUrl: strin
       output,
     };
     await saveRecord(record);
+    await showInSidebar(record.id); // an open sidebar follows the newest check
     return {
       ok: true,
       id: record.id,
@@ -49,10 +53,34 @@ export async function detectorStatus(): Promise<Result<{ status: DetectorStatus 
   }
 }
 
-export async function openDetails(id: string, openerTabId: number | undefined): Promise<Result> {
-  const url = chrome.runtime.getURL(`${DETAILS_PAGE}#${encodeURIComponent(id)}`);
-  await chrome.tabs.create({ url, openerTabId });
-  return { ok: true };
+/**
+ * Open the sidebar on a check. sidePanel.open() only works inside the user
+ * gesture that sent the message, so it must be called before any await.
+ */
+export function openDetails(id: string, tabId: number | undefined): Promise<Result> {
+  const opened = tabId === undefined ? Promise.resolve() : chrome.sidePanel.open({ tabId });
+  return Promise.all([opened, showInSidebar(id)]).then(
+    () => ({ ok: true }),
+    (err: unknown) => ({ ok: false, error: errorMessage(err) }),
+  );
+}
+
+export async function showInSidebar(id: string | null, view: SidebarView = "check"): Promise<void> {
+  await chrome.storage.session.set({ [VIEW_KEY]: view, ...(id ? { [SELECTED_KEY]: id } : {}) });
+}
+
+export async function explainDetection(id: string): Promise<Result<{ explanation: Explanation }>> {
+  const key = recordKey(id);
+  const record = (await chrome.storage.session.get(key))[key] as DetectionRecord | undefined;
+  if (!record) return { ok: false, error: "This check is no longer stored. Run it again." };
+  try {
+    const explanation = await host.request({ type: "explain", text: record.text });
+    // Keep it with the check; if storage is full the sidebar still gets it from this reply.
+    await chrome.storage.session.set({ [key]: { ...record, explanation } }).catch(() => {});
+    return { ok: true, explanation };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err) };
+  }
 }
 
 export async function saveRecord(record: DetectionRecord): Promise<void> {

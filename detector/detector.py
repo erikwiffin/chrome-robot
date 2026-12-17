@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -28,6 +29,11 @@ LABELS = ("human", "machine")
 MAX_TOKENS = 512  # what the model was trained on, special tokens included
 MAX_CHARS = 200_000  # about 40k words; keeps responses well under Chrome's 1 MB limit
 BATCH_SIZE = 8
+MAX_EXPLAIN_SENTENCES = 400  # one model pass each
+
+# A break is the whitespace after sentence-ending punctuation (and any closing
+# quote or bracket), or a line break.
+SENTENCE_BREAK = re.compile(r"(?:(?<=[.!?\u2026])|(?<=[.!?\u2026][\"'\u201d\u2019)\]]))\s+|\n\s*")
 
 
 def plan_chunks(n_tokens: int, budget: int = MAX_TOKENS - 2) -> List[Tuple[int, int]]:
@@ -39,6 +45,20 @@ def plan_chunks(n_tokens: int, budget: int = MAX_TOKENS - 2) -> List[Tuple[int, 
     count = math.ceil(n_tokens / budget)
     size = math.ceil(n_tokens / count)
     return [(start, min(start + size, n_tokens)) for start in range(0, n_tokens, size)]
+
+
+def sentence_spans(text: str) -> List[Tuple[int, int]]:
+    """Character spans of the sentences (and lines) in text, whitespace trimmed."""
+    spans, start = [], 0
+    for m in [*SENTENCE_BREAK.finditer(text), None]:
+        end = m.start() if m else len(text)
+        piece = text[start:end]
+        if piece.strip():
+            lead = len(piece) - len(piece.lstrip())
+            spans.append((start + lead, start + len(piece.rstrip())))
+        if m:
+            start = m.end()
+    return spans
 
 
 def describe_normalization(original: str, normalized: str) -> Dict[str, Any]:
@@ -148,16 +168,14 @@ class Detector:
             **self.versions,
         }
 
-    def analyze(self, text: str) -> Dict[str, Any]:
+    @staticmethod
+    def _validate(text: Any) -> None:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("There is no text to check.")
         if len(text) > MAX_CHARS:
             raise ValueError(f"The selection is too long ({len(text):,} characters; the limit is {MAX_CHARS:,}).")
 
-        just_loaded = not self.loaded
-        self.load()
-        t0 = time.perf_counter()
-
+    def _prepare(self, text: str) -> Tuple[str, List[int], List[Tuple[int, int]], List[Tuple[int, int]]]:
         # The v8s repo's normalize.py leaves typography folding off; pass it
         # explicitly so a stray GT_NORM_TYPO in the environment can't change it.
         normalized = normalize_text(text, typography=False)
@@ -166,7 +184,14 @@ class Detector:
         offsets: List[Tuple[int, int]] = enc["offset_mapping"]
         if not ids:
             raise ValueError("There is no text to check.")
-        spans = plan_chunks(len(ids))
+        return normalized, ids, offsets, plan_chunks(len(ids))
+
+    def analyze(self, text: str) -> Dict[str, Any]:
+        self._validate(text)
+        just_loaded = not self.loaded
+        self.load()
+        t0 = time.perf_counter()
+        normalized, ids, offsets, spans = self._prepare(text)
         t1 = time.perf_counter()
 
         rows = self._score([ids[s:e] for s, e in spans])
@@ -213,6 +238,59 @@ class Detector:
         if normalized != text:
             result["normalized_text"] = normalized
         return result
+
+    def explain(self, text: str) -> Dict[str, Any]:
+        """Which sentences drive the score: each sentence is removed from its
+        chunk and the chunk scored again. delta = chunk logit - logit without
+        the sentence, so a positive delta means the sentence pushes the score
+        towards AI. Offsets are code points in the normalized text, as in
+        analyze()."""
+        self._validate(text)
+        self.load()
+        t0 = time.perf_counter()
+        normalized, ids, offsets, spans = self._prepare(text)
+        t1 = time.perf_counter()
+
+        # Each token belongs to the sentence holding its last character.
+        sents = sentence_spans(normalized)
+        owner, j = [], 0
+        for start, end in offsets:
+            pos = max(start, end - 1)
+            while j < len(sents) - 1 and pos >= sents[j][1]:
+                j += 1
+            owner.append(j)
+
+        variants: List[List[int]] = [ids[s:e] for s, e in spans]  # the chunks themselves first
+        entries = []
+        for c, (s, e) in enumerate(spans):
+            for k in sorted(set(owner[s:e])):
+                if len(entries) >= MAX_EXPLAIN_SENTENCES:
+                    break
+                keep = [ids[i] for i in range(s, e) if owner[i] != k]
+                removed = (e - s) - len(keep)
+                entry = {"index": len(entries), "chunk": c, "char_start": sents[k][0], "char_end": sents[k][1], "tokens": removed}
+                if keep:  # a chunk that is one sentence has nothing to compare against
+                    entry["variant"] = len(variants)
+                    variants.append(keep)
+                entries.append(entry)
+
+        rows = self._score(variants)
+        chunk_logits = [m - h for h, m in rows[:len(spans)]]
+        for entry in entries:
+            v = entry.pop("variant", None)
+            without = rows[v][1] - rows[v][0] if v is not None else None
+            entry["logit_without"] = without
+            entry["delta"] = chunk_logits[entry["chunk"]] - without if without is not None else None
+        t2 = time.perf_counter()
+
+        return {
+            "method": "occlusion: each sentence is removed from its chunk and the chunk is scored again",
+            "sentences": entries,
+            "chunks": [{"index": i, "logit": lg} for i, lg in enumerate(chunk_logits)],
+            "truncated": len(entries) >= MAX_EXPLAIN_SENTENCES and len(set(owner)) > MAX_EXPLAIN_SENTENCES,
+            "model_passes": len(variants),
+            "timing_ms": {"tokenize": (t1 - t0) * 1000, "inference": (t2 - t1) * 1000},
+        }
 
     def _score(self, chunks: Sequence[List[int]]) -> List[Tuple[float, float]]:
         import torch

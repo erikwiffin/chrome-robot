@@ -1,5 +1,4 @@
-import { StrictMode, useEffect, useState, type FormEvent } from "react";
-import { createRoot } from "react-dom/client";
+import { useEffect, useState, type FormEvent } from "react";
 import type { DetectorStatus } from "../shared/detection";
 import { sendToBackground } from "../shared/messages";
 import { DEFAULT_SETTINGS, getSettings, MODELS, saveSettings, type Settings } from "../shared/settings";
@@ -7,7 +6,7 @@ import { EyeIcon, EyeOffIcon } from "./icons";
 
 type Status = { kind: "success" | "error"; message: string } | null;
 
-function Options() {
+export function SettingsView() {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [loaded, setLoaded] = useState(false);
   const [showKey, setShowKey] = useState(false);
@@ -44,14 +43,9 @@ function Options() {
   }
 
   return (
-    <main className="mx-auto max-w-xl p-8">
-      <h1 className="mb-6 flex items-center gap-3 text-2xl font-semibold">
-        <img src="/icon256.png" alt="" className="size-10" />
-        Chrome Robot
-      </h1>
-
+    <div className="space-y-4">
       <form className="card bg-base-100 shadow-sm" onSubmit={handleSubmit}>
-        <div className="card-body gap-6">
+        <div className="card-body gap-4 p-4">
           <fieldset className="fieldset">
             <legend className="fieldset-legend">Anthropic API key</legend>
             <div className="join w-full">
@@ -75,7 +69,7 @@ function Options() {
                 {showKey ? <EyeOffIcon /> : <EyeIcon />}
               </button>
             </div>
-            <p className="label whitespace-normal">
+            <p className="text-base-content/60 text-xs">
               Stored only in this browser. Create a key in the{" "}
               <a className="link" href="https://platform.claude.com/settings/keys" target="_blank" rel="noreferrer">
                 Claude Console
@@ -115,7 +109,7 @@ function Options() {
       </form>
 
       <DetectorCard />
-    </main>
+    </div>
   );
 }
 
@@ -131,14 +125,14 @@ function DetectorCard() {
   }
 
   return (
-    <section className="card bg-base-100 mt-6 shadow-sm">
-      <div className="card-body gap-4">
+    <section className="card bg-base-100 shadow-sm">
+      <div className="card-body gap-3 p-4">
         <h2 className="card-title text-base">AI text detector</h2>
         <p className="text-sm">
           Select text on any page, right-click it and choose <b>Detect AI text</b>. The check runs on this computer with
           GPTTrace's Ettin-1B v8s model, so the text never leaves it. Install the detector once with:
         </p>
-        <pre className="bg-base-200 overflow-x-auto rounded p-3 text-xs">
+        <pre className="bg-base-200 rounded p-3 text-xs break-all whitespace-pre-wrap">
           npm run install-detector -- {chrome.runtime.id}
         </pre>
         <div className="flex flex-wrap items-center gap-4">
@@ -163,9 +157,3 @@ function DetectorCard() {
     </section>
   );
 }
-
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <Options />
-  </StrictMode>,
-);

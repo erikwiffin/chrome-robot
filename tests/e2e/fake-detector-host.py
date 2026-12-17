@@ -10,5 +10,4 @@ sys.path.insert(0, str(root))
 import host  # noqa: E402
 from test_detector import fake_detector  # noqa: E402
 
-sys.stdout = sys.stderr
-host.serve(fake_detector([(-1.0, 11.5)] * 100), sys.stdin.buffer, sys.__stdout__.buffer)
+host.run(fake_detector([(-1.0, 11.5)] * 100))  # same framing and idle exit as the real host

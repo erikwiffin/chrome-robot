@@ -16,6 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 
 const distSrc = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "dist");
 const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "chrome-robot-e2e-"));
@@ -75,6 +76,8 @@ const browser = await puppeteer.launch({
   pipe: true,
   enableExtensions: [ext],
   args: ["--no-sandbox", "--no-proxy-server"],
+  // Chrome passes its environment to native hosts: make the detector's idle exit quick.
+  env: { ...process.env, CHROME_ROBOT_DETECTOR_IDLE_SECONDS: "3" },
 });
 
 const results = [];
@@ -110,17 +113,21 @@ try {
 
 
   // Options page renders and saves settings.
+  // The sidebar page, opened in a tab (automation can't click the toolbar icon).
+  const sidebarUrl = `chrome-extension://${extId}/src/sidepanel/sidepanel.html`;
+  const clickTab = async (page, name) => (await page.waitForSelector(`xpath/.//button[@role='tab'][contains(., '${name}')]`)).click();
   const options = await browser.newPage();
-  await options.goto(`chrome-extension://${extId}/src/options/options.html`);
+  await options.goto(sidebarUrl);
+  await clickTab(options, "Settings");
   await options.waitForSelector("#api-key:not([disabled])");
   await options.type("#api-key", "  sk-ant-test  ");
   await options.select("select", "claude-sonnet-5-5");
   await options.click("button[type=submit]");
   await options.waitForSelector("[role=status]");
   const stored = await sw.evaluate(() => chrome.storage.local.get(null));
-  check("options page saves trimmed key and model", stored.anthropicApiKey === "sk-ant-test" && stored.model === "claude-sonnet-5-5", JSON.stringify(stored));
+  check("sidebar settings save trimmed key and model", stored.anthropicApiKey === "sk-ant-test" && stored.model === "claude-sonnet-5-5", JSON.stringify(stored));
   const styled = await options.$eval("button[type=submit]", (b) => getComputedStyle(b).backgroundColor);
-  check("options page has DaisyUI styles", styled !== "rgba(0, 0, 0, 0)" && styled !== "rgb(239, 239, 239)", styled);
+  check("sidebar has DaisyUI styles", styled !== "rgba(0, 0, 0, 0)" && styled !== "rgb(239, 239, 239)", styled);
   await options.close();
 
   async function pick() {
@@ -216,21 +223,75 @@ try {
   const logit = record?.output?.overall?.logit;
   check(real ? "real model scores the Gettysburg Address as human" : "stand-in host's logit comes through", real ? logit < 9.3 : Math.abs(logit - 12.5) < 1e-6, String(logit));
   const details = await browser.newPage();
-  await details.goto(`chrome-extension://${extId}/src/details/details.html#${record?.id}`);
+  await details.goto(sidebarUrl);
+  await clickTab(details, "AI check");
   await details.waitForSelector("[data-testid=likelihood]");
   const shown = await details.$eval("[data-testid=likelihood]", (el) => el.textContent);
   const raw = JSON.parse(await details.$eval("[data-testid=raw-output]", (el) => el.textContent));
-  check("details page shows the likelihood", real ? /%$/.test(shown) : shown === "96.1%", shown);
-  check("details page shows the full raw output", raw.overall.logit === logit && raw.chunks.length === record.output.chunks.length);
+  check("sidebar shows the likelihood", real ? /%$/.test(shown) : shown === "96.1%", shown);
+  check("sidebar shows the full raw output", raw.output.overall.logit === logit && raw.output.chunks.length === record.output.chunks.length);
+  const highlighted = await details.$eval("[data-testid=highlighted-text]", (el) => el.textContent);
+  check("sidebar shows the checked text", highlighted.trim() === prose.trim());
+  await (await details.waitForSelector("xpath/.//button[contains(., 'Explain with the model')]")).click();
+  const explained = await details.waitForSelector("#sentence-1", { timeout: 300000 }).then(() => true, () => false);
+  check("Explain highlights each sentence", explained);
+  const storedExplanation = Object.values(await sw.evaluate(() => chrome.storage.session.get(null))).find((r) => r?.id === record?.id)?.explanation;
+  check("explanation is stored with the check", storedExplanation?.sentences?.length === 3, String(storedExplanation?.sentences?.length));
+  if (real) {
+    const deltas = storedExplanation.sentences.map((x) => x.delta?.toFixed(2));
+    console.log("     real sentence deltas:", deltas.join(", "));
+  }
   await details.close();
 
+  // "Show details" on the card opens the real side panel (a user gesture through a message).
+  await dpage.bringToFront();
+  const dcdp = await dpage.createCDPSession();
+  const { root } = await dcdp.send("DOM.getDocument", { depth: -1, pierce: true });
+  const findNode = (n) => (n.nodeName === "BUTTON" && (n.attributes ?? []).join(" ").includes("details") ? n : (n.children ?? []).concat(n.shadowRoots ?? []).map(findNode).find(Boolean));
+  const button = findNode(root);
+  const { model } = await dcdp.send("DOM.getBoxModel", { backendNodeId: button?.backendNodeId });
+  const [x1, y1, , , x3, y3] = model.content;
+  await dpage.mouse.click((x1 + x3) / 2, (y1 + y3) / 2);
+  const panel = await browser.waitForTarget((t) => t.url() === sidebarUrl, { timeout: 5000 }).then(() => true, () => false);
+  check("Show details opens the side panel", panel);
+
   const opts = await browser.newPage();
-  await opts.goto(`chrome-extension://${extId}/src/options/options.html`);
+  await opts.goto(sidebarUrl);
+  await clickTab(opts, "Settings");
   await opts.waitForSelector("xpath/.//button[contains(., 'Check detector')]");
   await (await opts.$("xpath/.//button[contains(., 'Check detector')]")).click();
   await opts.waitForSelector("#detector-status", { timeout: 60000 });
   const status = await opts.$eval("#detector-status", (el) => el.textContent);
-  check("options page reports the detector", real ? /^Installed/.test(status) : /model is missing|^Installed/.test(status), status);
+  // The host exits by itself when idle, and the next check starts a new one.
+  const hostPids = () => {
+    try {
+      // Python processes whose script is a detector host (not shells that merely mention one).
+      return execFileSync("pgrep", ["-a", "python"]).toString().trim().split("\n")
+        .map((line) => line.split(" "))
+        .filter(([, exe, script]) => /python[\d.]*$/.test(exe) && /(fake-detector-host|detector\/app\/host)\.py$/.test(script ?? ""))
+        .map((parts) => parts.join(" "));
+    } catch {
+      return [];
+    }
+  };
+  let gone = false;
+  for (let i = 0; i < 100 && !gone; i++) {
+    gone = hostPids().length === 0;
+    if (!gone) await new Promise((r) => setTimeout(r, 200));
+  }
+  check("detector host exits by itself when idle", gone, hostPids().join(" | "));
+  const again = await sw.evaluate(async (tabId, file) => {
+    await chrome.storage.session.clear();
+    await chrome.scripting.executeScript({ target: { tabId }, files: [file] });
+    for (let i = 0; i < 600; i++) {
+      const rec = Object.values(await chrome.storage.session.get(null)).find((r) => r?.output);
+      if (rec) return rec.output.overall.logit;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return null;
+  }, dtab, detectFile);
+  check("the next check starts a new host", typeof again === "number", String(again));
+  check("sidebar settings report the detector", real ? /^Installed/.test(status) : /model is missing|^Installed/.test(status), status);
 } catch (e) {
   console.log("ERROR", e);
   results.push(false);

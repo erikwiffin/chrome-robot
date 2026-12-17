@@ -49,9 +49,36 @@ export interface DetectorStatus {
   model_dir: string | null;
 }
 
-export const DETAILS_PAGE = "src/details/details.html";
+/** Per-sentence attribution from the detector host ("explain" request). */
+export interface Explanation {
+  method: string;
+  sentences: ExplainedSentence[];
+  chunks: { index: number; logit: number }[];
+  truncated: boolean;
+  model_passes: number;
+  timing_ms: { tokenize: number; inference: number };
+}
+
+export interface ExplainedSentence {
+  index: number;
+  chunk: number;
+  /** Code-point offsets into the normalized text, like DetectorChunk's. */
+  char_start: number;
+  char_end: number;
+  tokens: number;
+  logit_without: number | null;
+  /** Chunk logit minus logit without this sentence: > 0 pushes towards AI. Null if the sentence is the whole chunk. */
+  delta: number | null;
+}
+
+// chrome.storage.session keys shared by the background and the sidebar.
 export const RECORD_PREFIX = "detection:";
 export const recordKey = (id: string) => RECORD_PREFIX + id;
+/** The check the sidebar shows: the newest, or the one whose details were asked for. */
+export const SELECTED_KEY = "sidebar:selected";
+/** Which sidebar view to show: "check" or "settings". */
+export const VIEW_KEY = "sidebar:view";
+export type SidebarView = "check" | "settings";
 
 /** A stored check (chrome.storage.session), shown by the details page. */
 export interface DetectionRecord {
@@ -61,6 +88,7 @@ export interface DetectionRecord {
   pageUrl: string;
   text: string;
   output: DetectorOutput;
+  explanation?: Explanation;
 }
 
 /**
@@ -118,4 +146,16 @@ export function formatPercent(p: number): string {
 /** Slice by code points, matching the Python offsets the host returns. */
 export function sliceCodePoints(text: string, start: number, end: number): string {
   return Array.from(text).slice(start, end).join("");
+}
+
+/** Maps a code-point offset (Python) to a UTF-16 index (JavaScript) in text. */
+export function codePointIndexer(text: string): (codePoint: number) => number {
+  const utf16: number[] = [];
+  let i = 0;
+  for (const ch of text) {
+    utf16.push(i);
+    i += ch.length;
+  }
+  utf16.push(i);
+  return (cp) => utf16[Math.max(0, Math.min(cp, utf16.length - 1))];
 }

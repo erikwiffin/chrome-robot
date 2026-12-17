@@ -1,18 +1,24 @@
 // Connection to the local AI-text detector (detector/host.py) over native
 // messaging. The port stays open between checks so the 4 GB model is loaded
-// once; after a quiet spell it is closed, which ends the host process and
-// frees the memory. An open native port also keeps the service worker alive.
+// once; after 10 quiet minutes it is closed, which ends the host process and
+// frees the memory. The host also exits by itself after 10 idle minutes (the
+// service worker, and with it this timer, can be stopped by Chrome), so a
+// request may find the host gone: it is then retried once on a new process.
 
-import type { DetectorOutput, DetectorStatus } from "../../shared/detection";
+import type { DetectorOutput, DetectorStatus, Explanation } from "../../shared/detection";
 
 export const DETECTOR_HOST = "com.chrome_robot.ai_detector";
 
 /** The first check loads the model, which can take a while from a cold disk. */
 export const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
-export const IDLE_DISCONNECT_MS = 15 * 60 * 1000;
+export const IDLE_DISCONNECT_MS = 10 * 60 * 1000;
 
-type Request = { type: "detect"; text: string } | { type: "status" };
-type ResponseFor<R extends Request> = R extends { type: "detect" } ? DetectorOutput : DetectorStatus;
+type Request = { type: "detect"; text: string } | { type: "explain"; text: string } | { type: "status" };
+type ResponseFor<R extends Request> = R extends { type: "detect" }
+  ? DetectorOutput
+  : R extends { type: "explain" }
+    ? Explanation
+    : DetectorStatus;
 
 interface HostReply {
   id: number | null;
@@ -28,6 +34,9 @@ interface Pending {
 }
 
 export class DetectorError extends Error {}
+
+/** The host process ended (e.g. its own idle exit); worth one retry. */
+export class HostExitedError extends DetectorError {}
 
 export function friendlyDisconnectMessage(raw: string | undefined, extensionId: string): string {
   if (raw && /not found/i.test(raw)) {
@@ -51,6 +60,13 @@ export class DetectorHost {
   ) {}
 
   request<R extends Request>(message: R): Promise<ResponseFor<R>> {
+    return this.send(message).catch((err: unknown) => {
+      if (err instanceof HostExitedError) return this.send(message);
+      throw err;
+    });
+  }
+
+  private send<R extends Request>(message: R): Promise<ResponseFor<R>> {
     const port = this.ensurePort();
     this.clearIdle();
     const id = this.nextId++;
@@ -82,7 +98,9 @@ export class DetectorHost {
       if (this.port !== port) return;
       this.port = null;
       this.clearIdle();
-      this.failAll(friendlyDisconnectMessage(chrome.runtime.lastError?.message, this.extensionId()));
+      const raw = chrome.runtime.lastError?.message;
+      const message = friendlyDisconnectMessage(raw, this.extensionId());
+      this.failAll(message, raw && /not found|forbidden/i.test(raw) ? DetectorError : HostExitedError);
     });
     this.port = port;
     return port;
@@ -102,10 +120,10 @@ export class DetectorHost {
     if (this.pending.size === 0) this.scheduleIdle();
   }
 
-  private failAll(message: string): void {
+  private failAll(message: string, kind: typeof DetectorError = DetectorError): void {
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
-      pending.reject(new DetectorError(message));
+      pending.reject(new kind(message));
       this.pending.delete(id);
     }
   }

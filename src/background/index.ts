@@ -8,7 +8,7 @@ import { errorMessage, handleMessages } from "../shared/messages";
 import { getSettings } from "../shared/settings";
 import { clearError, flashError } from "./badge";
 import { openInFirefox } from "./features/firefox";
-import { detectorStatus, detectText, openDetails } from "./features/detect";
+import { detectorStatus, detectText, explainDetection, openDetails, showInSidebar } from "./features/detect";
 import { convertElement } from "./features/markdown";
 import { MENU, registerMenus } from "./menus";
 
@@ -31,22 +31,24 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   }
 });
 
-chrome.action.onClicked.addListener(() => {
-  void chrome.runtime.openOptionsPage();
-});
+// The toolbar icon opens the sidebar (settings and AI-text checks).
+void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
 
 handleMessages({
   "convert-element": ({ html, pageTitle }) => convertElement(html, pageTitle),
   "detect-text": ({ text, pageTitle, pageUrl }) => detectText(text, pageTitle, pageUrl),
   "open-detection-details": ({ id }, sender) => openDetails(id, sender.tab?.id),
+  "explain-detection": ({ id }) => explainDetection(id),
   "detector-status": () => detectorStatus(),
 });
 
 async function startPicker(tabId: number | undefined): Promise<void> {
   if (tabId === undefined) return;
   if (!(await getSettings()).apiKey) {
-    await flashError(tabId, "Add your Anthropic API key in the options page first.");
-    await chrome.runtime.openOptionsPage();
+    // The sidebar can't be opened from here (the click's user gesture is spent
+    // after the await above), so point at the toolbar icon and land on Settings.
+    await showInSidebar(null, "settings");
+    await flashError(tabId, "Add your Anthropic API key first: click the Chrome Robot toolbar icon.");
     return;
   }
   try {

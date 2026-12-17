@@ -7,6 +7,7 @@ tokenizer and scorer) and the native messaging protocol.
 import contextlib
 import io
 import json
+import os
 import struct
 import sys
 import unittest
@@ -15,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import host  # noqa: E402
-from detector import MAX_CHARS, Detector, describe_normalization, plan_chunks  # noqa: E402
+from detector import MAX_CHARS, Detector, describe_normalization, plan_chunks, sentence_spans  # noqa: E402
 
 
 class PlanChunks(unittest.TestCase):
@@ -53,6 +54,17 @@ class Normalization(unittest.TestCase):
         self.assertEqual(normalized, "hello world")
         self.assertEqual(describe_normalization(original, normalized),
                          {"changed": True, "invisible_chars_removed": 1, "lookalikes_mapped": 2})
+
+
+class Sentences(unittest.TestCase):
+    def test_splits_on_end_punctuation_and_lines(self):
+        text = 'Hello there. "Quoted end." Next one!\n\nNew line\nLast'
+        self.assertEqual([text[a:b] for a, b in sentence_spans(text)],
+                         ["Hello there.", '"Quoted end."', "Next one!", "New line", "Last"])
+
+    def test_does_not_split_inside_numbers_or_without_space(self):
+        text = "Version 2.5 is out.It works"
+        self.assertEqual([text[a:b] for a, b in sentence_spans(text)], ["Version 2.5 is out.It works"])
 
 
 class FakeTokenizer:
@@ -129,6 +141,34 @@ class Analyze(unittest.TestCase):
         self.assertIn("installer", str(ctx.exception))
 
 
+class Explain(unittest.TestCase):
+    def detector(self):
+        """Score = number of "automaton" tokens in the chunk (as the machine logit).
+        FakeTokenizer ids are 10 + word length, and no other word here has 9 letters."""
+        d = fake_detector([])
+        robot = 10 + len("automaton")
+
+        def score(chunks):
+            d.calls.append([len(c) for c in chunks])
+            return [(0.0, float(sum(t == robot for t in c))) for c in chunks]
+
+        d._score = score
+        return d
+
+    def test_each_sentence_gets_its_effect_on_the_score(self):
+        text = "automaton automaton is here. Plain words. One automaton too."
+        r = self.detector().explain(text)
+        got = [(text[e["char_start"]:e["char_end"]], e["delta"]) for e in r["sentences"]]
+        self.assertEqual(got, [("automaton automaton is here.", 2.0), ("Plain words.", 0.0), ("One automaton too.", 1.0)])
+        self.assertEqual(r["chunks"], [{"index": 0, "logit": 3.0}])
+        self.assertEqual(r["model_passes"], 4)  # the chunk + one per sentence
+
+    def test_single_sentence_chunk_has_no_delta(self):
+        r = self.detector().explain("Just automaton.")
+        self.assertIsNone(r["sentences"][0]["delta"])
+        json.dumps(r, allow_nan=False)
+
+
 def frame(obj):
     body = json.dumps(obj).encode()
     return struct.pack("<I", len(body)) + body
@@ -148,8 +188,10 @@ class Protocol(unittest.TestCase):
         return read_all(stdout.getvalue())
 
     def test_detect_and_status_keep_ids(self):
-        replies = self.run_host(frame({"id": 7, "type": "detect", "text": "hello there"}) + frame({"id": 8, "type": "status"}))
-        self.assertEqual([r["id"] for r in replies], [7, 8])
+        replies = self.run_host(frame({"id": 7, "type": "detect", "text": "hello there"}) + frame({"id": 8, "type": "status"})
+                                + frame({"id": 9, "type": "explain", "text": "One. Two."}))
+        self.assertEqual([r["id"] for r in replies], [7, 8, 9])
+        self.assertEqual(len(replies[2]["result"]["sentences"]), 2)
         self.assertTrue(replies[0]["ok"])
         self.assertAlmostEqual(replies[0]["result"]["overall"]["logit"], 4.0)
         self.assertTrue(replies[1]["result"]["loaded"])
@@ -185,6 +227,71 @@ class Protocol(unittest.TestCase):
         encoded = host.encode_message({"id": 9, "ok": True, "result": "x" * (host.MAX_RESPONSE_BYTES + 1)})
         (reply,) = read_all(encoded)
         self.assertEqual((reply["id"], reply["ok"]), (9, False))
+
+
+class Watchdog(unittest.TestCase):
+    def make(self, timeout=600):
+        now = [0.0]
+        fired = []
+        dog = host.IdleWatchdog(timeout, lambda: fired.append(now[0]), clock=lambda: now[0])
+        return dog, now, fired
+
+    def test_fires_after_the_idle_timeout(self):
+        dog, now, fired = self.make()
+        now[0] = 599
+        self.assertFalse(dog.check())
+        now[0] = 600
+        self.assertTrue(dog.check())
+        self.assertEqual(fired, [600])
+
+    def test_each_request_restarts_the_clock(self):
+        dog, now, fired = self.make()
+        now[0] = 500
+        dog.begin()
+        dog.end()
+        now[0] = 1000
+        self.assertFalse(dog.check())
+        now[0] = 1100
+        self.assertTrue(dog.check())
+
+    def test_never_fires_while_a_request_is_running(self):
+        dog, now, fired = self.make()
+        dog.begin()
+        now[0] = 10_000  # a very slow check
+        self.assertFalse(dog.check())
+        dog.end()
+        self.assertFalse(dog.check())
+        self.assertEqual(fired, [])
+
+    def test_serve_marks_requests_busy(self):
+        dog, now, fired = self.make()
+        seen = []
+
+        class Spy:
+            def status(self):
+                seen.append(dog.busy)
+                now[0] = 700  # the request itself takes a while
+                return {}
+
+        stdout = io.BytesIO()
+        host.serve(Spy(), io.BytesIO(frame({"id": 1, "type": "status"})), stdout, dog)
+        self.assertEqual(seen, [True])
+        self.assertFalse(dog.busy)
+        self.assertEqual(dog.last, 700)
+        self.assertFalse(dog.check())
+
+    def test_real_process_exits_when_idle(self):
+        import subprocess
+        env = {**os.environ, "CHROME_ROBOT_DETECTOR_IDLE_SECONDS": "0.5"}
+        proc = subprocess.Popen([sys.executable, str(Path(host.__file__)), "--model-dir", "/nonexistent"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        proc.stdin.write(frame({"id": 1, "type": "status"}))
+        proc.stdin.flush()
+        (reply,) = read_all(proc.stdout.read(4 + struct.unpack("<I", proc.stdout.peek(4)[:4])[0]))
+        self.assertEqual(reply["id"], 1)
+        self.assertEqual(proc.wait(timeout=10), 0)  # stdin still open: the watchdog ended it
+        self.assertIn(b"idle", proc.stderr.read())
+        proc.stdin.close()
 
 
 if __name__ == "__main__":

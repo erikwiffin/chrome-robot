@@ -2,14 +2,18 @@
 
 Chrome starts this process when the extension connects (chrome.runtime.
 connectNative) and keeps it running while the port is open, so the model is
-loaded once and reused. The process exits when Chrome closes stdin.
+loaded once and reused. The process exits when Chrome closes stdin, or by
+itself after IDLE_SECONDS without a request, which frees the model's memory
+(about 5 GB) even if Chrome never closes the port. The extension starts it
+again on the next check.
 
 Framing (https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging):
 each message is a 4-byte little-endian length, then that many bytes of UTF-8
 JSON. Chrome caps messages from the host at 1 MB.
 
 Requests:  {"id": 1, "type": "detect", "text": "..."}
-           {"id": 2, "type": "status"}
+           {"id": 2, "type": "explain", "text": "..."}   (per-sentence attribution)
+           {"id": 3, "type": "status"}
 Responses: {"id": 1, "ok": true, "result": {...}}
            {"id": 1, "ok": false, "error": "..."}
 
@@ -19,16 +23,67 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import struct
 import sys
+import threading
+import time
 import traceback
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, Optional
+from typing import Any, BinaryIO, Callable, Dict, Optional
 
 from detector import Detector
 
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
+IDLE_SECONDS = float(os.environ.get("CHROME_ROBOT_DETECTOR_IDLE_SECONDS", 10 * 60))
+
+
+class IdleWatchdog:
+    """Calls on_idle once nothing has happened for `timeout` seconds. Time spent
+    handling a request doesn't count, so a long check is never cut short."""
+
+    def __init__(self, timeout: float, on_idle: Callable[[], None], clock: Callable[[], float] = time.monotonic):
+        self.timeout = timeout
+        self.on_idle = on_idle
+        self.clock = clock
+        self.busy = False
+        self.last = clock()
+        self.lock = threading.Lock()
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="idle-watchdog", daemon=True).start()
+
+    def begin(self) -> None:
+        with self.lock:
+            self.busy = True
+
+    def end(self) -> None:
+        with self.lock:
+            self.busy = False
+            self.last = self.clock()
+
+    def idle_for(self) -> float:
+        with self.lock:
+            return 0.0 if self.busy else self.clock() - self.last
+
+    def check(self) -> bool:
+        """Fire if idle long enough; returns whether it fired."""
+        if self.idle_for() >= self.timeout:
+            self.on_idle()
+            return True
+        return False
+
+    def _run(self) -> None:
+        while not self.check():
+            time.sleep(min(30.0, max(0.05, self.timeout / 10)))
+
+
+def exit_when_idle() -> None:
+    # The main thread is blocked reading stdin, so end the process from here.
+    # Every response has already been flushed; nothing else needs saving.
+    print(f"chrome-robot detector: idle for {IDLE_SECONDS:.0f}s, exiting to free memory", file=sys.stderr, flush=True)
+    os._exit(0)
 
 
 class ProtocolError(Exception):
@@ -70,6 +125,8 @@ def handle(detector: Any, message: Any) -> Dict[str, Any]:
     try:
         if kind == "detect":
             return {"id": request_id, "ok": True, "result": detector.analyze(message.get("text"))}
+        if kind == "explain":
+            return {"id": request_id, "ok": True, "result": detector.explain(message.get("text"))}
         if kind == "status":
             return {"id": request_id, "ok": True, "result": detector.status()}
         return {"id": request_id, "ok": False, "error": f"Unknown request type: {kind!r}"}
@@ -80,7 +137,7 @@ def handle(detector: Any, message: Any) -> Dict[str, Any]:
         return {"id": request_id, "ok": False, "error": f"{type(err).__name__}: {err}"}
 
 
-def serve(detector: Any, stdin: BinaryIO, stdout: BinaryIO) -> None:
+def serve(detector: Any, stdin: BinaryIO, stdout: BinaryIO, watchdog: Optional[IdleWatchdog] = None) -> None:
     while True:
         try:
             message = read_message(stdin)
@@ -92,8 +149,14 @@ def serve(detector: Any, stdin: BinaryIO, stdout: BinaryIO) -> None:
             continue
         if message is None:
             return
-        stdout.write(encode_message(handle(detector, message)))
-        stdout.flush()
+        if watchdog:
+            watchdog.begin()
+        try:
+            stdout.write(encode_message(handle(detector, message)))
+            stdout.flush()
+        finally:
+            if watchdog:
+                watchdog.end()
 
 
 def main() -> None:
@@ -104,10 +167,17 @@ def main() -> None:
     if args.check:
         print(json.dumps(Detector(args.model_dir).analyze(sys.stdin.read()), indent=2))
         return
+    run(Detector(args.model_dir))
+
+
+def run(detector: Any) -> None:
+    """Serve Chrome on stdin/stdout until it disconnects or the host is idle."""
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
     # Anything a library prints must not corrupt the framed stream.
     sys.stdout = sys.stderr
-    serve(Detector(args.model_dir), stdin, stdout)
+    watchdog = IdleWatchdog(IDLE_SECONDS, exit_when_idle)
+    watchdog.start()
+    serve(detector, stdin, stdout, watchdog)
 
 
 if __name__ == "__main__":
