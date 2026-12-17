@@ -1,6 +1,27 @@
 // Chrome Robot - Content Script
 // IIFE with double-injection guard
 
+import { errorMessage, sendToBackground } from "../shared/messages";
+
+/** Give up waiting for the background after this long. */
+const CONVERT_TIMEOUT_MS = 3 * 60 * 1000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for conversion")), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
 (function () {
   if (
     (window as Window & { __chromeRobotInjected?: boolean })
@@ -124,10 +145,30 @@
     pickerState = "converting";
     showIndicator("Converting — please wait\u2026");
 
-    chrome.runtime.sendMessage({
-      type: "ELEMENT_SELECTED",
-      payload: { innerHTML: target.innerHTML, pageTitle: document.title },
-    });
+    void convert(target);
+  }
+
+  async function convert(target: HTMLElement): Promise<void> {
+    try {
+      const result = await withTimeout(
+        sendToBackground({
+          type: "convert-element",
+          html: target.innerHTML,
+          pageTitle: document.title,
+        }),
+        CONVERT_TIMEOUT_MS,
+      );
+      if (result.ok) {
+        downloadMarkdown(result.markdown, result.filename);
+      } else {
+        showError(result.error);
+      }
+    } catch (err) {
+      showError(errorMessage(err));
+    } finally {
+      removeIndicator();
+      pickerState = "idle";
+    }
   }
 
   function handleKeyDown(e: KeyboardEvent): void {
@@ -186,29 +227,15 @@
   }
 
   // ---------- Message listener ----------
-  chrome.runtime.onMessage.addListener((request) => {
-    if (request.type === "ENTER_PICKER_MODE") {
+  chrome.runtime.onMessage.addListener((message: unknown) => {
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      "type" in message &&
+      message.type === "start-picker"
+    ) {
       enterPickerMode();
-      return false;
     }
-
-    if (request.type === "TRIGGER_DOWNLOAD") {
-      const { markdown, filename } = request.payload as {
-        markdown: string;
-        filename: string;
-      };
-      removeIndicator();
-      pickerState = "idle";
-      downloadMarkdown(markdown, filename);
-      return false;
-    }
-
-    if (request.type === "SHOW_ERROR") {
-      const { message } = request.payload as { message: string };
-      removeIndicator();
-      pickerState = "idle";
-      showError(message);
-      return false;
-    }
+    return false;
   });
 })();

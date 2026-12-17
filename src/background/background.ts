@@ -1,29 +1,13 @@
 // Chrome Robot - Background Service Worker (MV3)
 // All addListener calls must be at top level (not inside async functions)
 
-interface MessageRequest {
-  type: "ELEMENT_SELECTED";
-  payload: { innerHTML: string; pageTitle: string };
-}
-
-interface MessageResponse {
-  success: boolean;
-  error?: string;
-}
+import { handleMessages, type ConvertedMarkdown, type Result } from "../shared/messages";
 
 const MODEL = "claude-haiku-4-5-20251001";
 
 function sanitizeFilename(title: string): string {
   const sanitized = title.replace(/[/\\:*?"<>|]/g, "-").trim();
   return sanitized || "converted";
-}
-
-async function sendToTab(tabId: number, message: object): Promise<void> {
-  try {
-    await chrome.tabs.sendMessage(tabId, message);
-  } catch (err) {
-    console.warn("[Chrome Robot] sendToTab failed:", err);
-  }
 }
 
 // Register context menus on install/update
@@ -42,11 +26,12 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-// Open element picker when context menu item is clicked
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "convert-to-markdown") {
-    if (!tab?.id) return;
-    void sendToTab(tab.id!, { type: "ENTER_PICKER_MODE" });
+    if (tab?.id === undefined) return;
+    chrome.tabs.sendMessage(tab.id, { type: "start-picker" }).catch((err: unknown) => {
+      console.warn("[Chrome Robot] Could not reach content script:", err);
+    });
   }
 
   if (info.menuItemId === "open-in-firefox") {
@@ -71,82 +56,42 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   }
 });
 
-// Handle messages from content scripts and popup
-chrome.runtime.onMessage.addListener(
-  (
-    request: MessageRequest,
-    sender: chrome.runtime.MessageSender,
-    sendResponse: (response: MessageResponse) => void,
-  ) => {
-    if (request.type === "ELEMENT_SELECTED") {
-      const tabId = sender.tab?.id;
-      if (!tabId) {
-        sendResponse({ success: false, error: "No tab ID" });
-        return false;
-      }
+async function convertToMarkdown(html: string, pageTitle: string): Promise<Result<ConvertedMarkdown>> {
+  const stored = await chrome.storage.local.get("anthropicApiKey");
+  const apiKey = stored["anthropicApiKey"];
+  if (typeof apiKey !== "string" || !apiKey) {
+    return { ok: false, error: "No Anthropic API key set. Please add it in the extension popup." };
+  }
 
-      const { innerHTML, pageTitle } = request.payload;
+  const response = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true",
+    },
+    body: JSON.stringify({
+      model: MODEL,
+      max_tokens: 8192,
+      system:
+        "You are an expert at converting HTML to clean, well-formatted Markdown. Convert the provided HTML to Markdown. Output only the Markdown, no preamble or explanation.",
+      messages: [{ role: "user", content: html }],
+    }),
+  });
 
-      chrome.storage.local.get(["anthropicApiKey"], async (result) => {
-        const apiKey = result["anthropicApiKey"] as string | undefined;
-        if (!apiKey) {
-          await sendToTab(tabId, {
-            type: "SHOW_ERROR",
-            payload: {
-              message:
-                "No Anthropic API key set. Please add it in the extension popup.",
-            },
-          });
-          return;
-        }
+  if (!response.ok) {
+    const errText = await response.text();
+    return { ok: false, error: `API error ${response.status}: ${errText}` };
+  }
 
-        try {
-          const response = await fetch(
-            "https://api.anthropic.com/v1/messages",
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "x-api-key": apiKey,
-                "anthropic-version": "2023-06-01",
-                "anthropic-dangerous-direct-browser-access": "true",
-              },
-              body: JSON.stringify({
-                model: MODEL,
-                max_tokens: 8192,
-                system:
-                  "You are an expert at converting HTML to clean, well-formatted Markdown. Convert the provided HTML to Markdown. Output only the Markdown, no preamble or explanation.",
-                messages: [{ role: "user", content: innerHTML }],
-              }),
-            },
-          );
+  const data = (await response.json()) as {
+    content: Array<{ type: string; text: string }>;
+  };
+  const markdown = data.content.find((b) => b.type === "text")?.text ?? "";
+  return { ok: true, markdown, filename: sanitizeFilename(pageTitle) + ".md" };
+}
 
-          if (!response.ok) {
-            const errText = await response.text();
-            throw new Error(`API error ${response.status}: ${errText}`);
-          }
-
-          const data = (await response.json()) as {
-            content: Array<{ type: string; text: string }>;
-          };
-          const markdown =
-            data.content.find((b) => b.type === "text")?.text ?? "";
-          const filename = sanitizeFilename(pageTitle) + ".md";
-
-          await sendToTab(tabId, {
-            type: "TRIGGER_DOWNLOAD",
-            payload: { markdown, filename },
-          });
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          await sendToTab(tabId, { type: "SHOW_ERROR", payload: { message } });
-        }
-      });
-
-      // Return true to keep the message channel open for the async handler
-      return true;
-    }
-
-    sendResponse({ success: false, error: "Unknown message type" });
-  },
-);
+handleMessages({
+  "convert-element": ({ html, pageTitle }) => convertToMarkdown(html, pageTitle),
+});
