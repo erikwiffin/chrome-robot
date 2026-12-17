@@ -5,16 +5,13 @@ export type Result<T extends object = object> =
   | ({ ok: true } & T)
   | { ok: false; error: string };
 
-export interface ConvertedMarkdown {
-  markdown: string;
-  filename: string;
-}
+export type ConvertResult = Result<{ filename: string; truncated: boolean }>;
 
 /** Messages sent to the background service worker. */
 interface MessageMap {
   "convert-element": {
     request: { html: string; pageTitle: string };
-    response: Result<ConvertedMarkdown>;
+    response: ConvertResult;
   };
 }
 

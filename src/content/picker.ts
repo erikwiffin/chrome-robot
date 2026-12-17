@@ -1,6 +1,7 @@
 // Chrome Robot - element picker (injected into the page on demand)
 
 import { errorMessage, sendToBackground } from "../shared/messages";
+import { cleanHtml } from "./clean-html";
 
 /** Give up waiting for the background after this long. */
 const CONVERT_TIMEOUT_MS = 3 * 60 * 1000;
@@ -153,14 +154,16 @@ declare global {
       const result = await withTimeout(
         sendToBackground({
           type: "convert-element",
-          html: target.innerHTML,
+          html: cleanHtml(target),
           pageTitle: document.title,
         }),
         CONVERT_TIMEOUT_MS,
       );
-      if (result.ok) {
-        downloadMarkdown(result.markdown, result.filename);
-      } else {
+      if (result.ok && result.truncated) {
+        showError(
+          `Saved ${result.filename}, but it is incomplete: the output hit the model's length limit.`,
+        );
+      } else if (!result.ok) {
         showError(result.error);
       }
     } catch (err) {
@@ -208,22 +211,6 @@ declare global {
     document.addEventListener("mouseout", handleMouseOut);
     document.addEventListener("click", handleClick, true);
     document.addEventListener("keydown", handleKeyDown);
-  }
-
-  // ---------- Download ----------
-  function downloadMarkdown(markdown: string, filename: string): void {
-    const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.style.display = "none";
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    }, 100);
   }
 
   window.__chromeRobotPicker = { start: enterPickerMode };

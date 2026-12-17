@@ -2,15 +2,9 @@
 // All addListener calls must be at top level (not inside async functions)
 
 import pickerScript from "../content/picker.ts?script&iife";
-import { errorMessage, handleMessages, type ConvertedMarkdown, type Result } from "../shared/messages";
+import { errorMessage, handleMessages } from "../shared/messages";
+import { convertElement } from "./features/markdown";
 import { clearError, flashError } from "./badge";
-
-const MODEL = "claude-haiku-4-5-20251001";
-
-function sanitizeFilename(title: string): string {
-  const sanitized = title.replace(/[/\\:*?"<>|]/g, "-").trim();
-  return sanitized || "converted";
-}
 
 // Register context menus on install/update
 chrome.runtime.onInstalled.addListener(() => {
@@ -65,42 +59,6 @@ async function startPicker(tabId: number | undefined): Promise<void> {
   }
 }
 
-async function convertToMarkdown(html: string, pageTitle: string): Promise<Result<ConvertedMarkdown>> {
-  const stored = await chrome.storage.local.get("anthropicApiKey");
-  const apiKey = stored["anthropicApiKey"];
-  if (typeof apiKey !== "string" || !apiKey) {
-    return { ok: false, error: "No Anthropic API key set. Please add it in the extension popup." };
-  }
-
-  const response = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
-      "anthropic-dangerous-direct-browser-access": "true",
-    },
-    body: JSON.stringify({
-      model: MODEL,
-      max_tokens: 8192,
-      system:
-        "You are an expert at converting HTML to clean, well-formatted Markdown. Convert the provided HTML to Markdown. Output only the Markdown, no preamble or explanation.",
-      messages: [{ role: "user", content: html }],
-    }),
-  });
-
-  if (!response.ok) {
-    const errText = await response.text();
-    return { ok: false, error: `API error ${response.status}: ${errText}` };
-  }
-
-  const data = (await response.json()) as {
-    content: Array<{ type: string; text: string }>;
-  };
-  const markdown = data.content.find((b) => b.type === "text")?.text ?? "";
-  return { ok: true, markdown, filename: sanitizeFilename(pageTitle) + ".md" };
-}
-
 handleMessages({
-  "convert-element": ({ html, pageTitle }) => convertToMarkdown(html, pageTitle),
+  "convert-element": ({ html, pageTitle }) => convertElement(html, pageTitle),
 });

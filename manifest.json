@@ -20,6 +20,7 @@
     "storage",
     "activeTab",
     "contextMenus",
+    "downloads",
     "nativeMessaging",
     "scripting"
   ],
