@@ -7,10 +7,10 @@ const MAX_BASENAME_LENGTH = 120;
  */
 export function sanitizeFilename(title: string, fallback = "converted"): string {
   const cleaned = title
+    .replace(/\s+/g, " ")
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .replace(/[/\\:*?"<>|~]/g, "-")
-    .replace(/\s+/g, " ")
     .trim()
     .replace(/^[.\s]+|[.\s]+$/g, "")
     .slice(0, MAX_BASENAME_LENGTH)

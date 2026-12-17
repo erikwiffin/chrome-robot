@@ -25,8 +25,8 @@ export default defineConfig([
     },
   },
   {
-    files: ["*.{js,mjs,ts}", "scripts/**/*.mjs"],
+    files: ["*.{js,mjs,ts}", "scripts/**/*.mjs", "tests/**/*.mjs"],
     extends: [js.configs.recommended],
-    languageOptions: { globals: globals.node },
+    languageOptions: { globals: { ...globals.node, ...globals.browser, ...globals.webextensions } },
   },
 ]);
