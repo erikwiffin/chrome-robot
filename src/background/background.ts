@@ -107,7 +107,7 @@ chrome.runtime.onMessage.addListener(
         }
         sendResponse({
           success: true,
-          data: { enabled: result["enabled"] ?? false },
+          data: { enabled: result["enabled"] === true },
         });
       });
       return true;

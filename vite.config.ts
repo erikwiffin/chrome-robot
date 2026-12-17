@@ -1,16 +1,14 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import { crx } from '@crxjs/vite-plugin'
-import manifest from './manifest.json'
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { crx } from "@crxjs/vite-plugin";
+import manifest from "./manifest.json" with { type: "json" };
 
 export default defineConfig(({ mode }) => ({
-  plugins: [
-    react(),
-    crx({ manifest }),
-  ],
+  plugins: [react(), tailwindcss(), crx({ manifest })],
   build: {
-    outDir: 'dist',
+    outDir: "dist",
     emptyOutDir: true,
-    sourcemap: mode !== 'production',
+    sourcemap: mode !== "production",
   },
-}))
+}));

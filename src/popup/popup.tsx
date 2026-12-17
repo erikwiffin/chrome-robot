@@ -51,7 +51,7 @@ function App() {
   useEffect(() => {
     chrome.storage.local.get("anthropicApiKey", (result) => {
       if (result.anthropicApiKey) {
-        setApiKey(result.anthropicApiKey);
+        setApiKey(String(result.anthropicApiKey));
       }
     });
   }, []);
