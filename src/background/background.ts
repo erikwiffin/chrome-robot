@@ -1,7 +1,9 @@
 // Chrome Robot - Background Service Worker (MV3)
 // All addListener calls must be at top level (not inside async functions)
 
-import { handleMessages, type ConvertedMarkdown, type Result } from "../shared/messages";
+import pickerScript from "../content/picker.ts?script&iife";
+import { errorMessage, handleMessages, type ConvertedMarkdown, type Result } from "../shared/messages";
+import { clearError, flashError } from "./badge";
 
 const MODEL = "claude-haiku-4-5-20251001";
 
@@ -28,10 +30,7 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "convert-to-markdown") {
-    if (tab?.id === undefined) return;
-    chrome.tabs.sendMessage(tab.id, { type: "start-picker" }).catch((err: unknown) => {
-      console.warn("[Chrome Robot] Could not reach content script:", err);
-    });
+    void startPicker(tab?.id);
   }
 
   if (info.menuItemId === "open-in-firefox") {
@@ -55,6 +54,16 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     );
   }
 });
+
+async function startPicker(tabId: number | undefined): Promise<void> {
+  if (tabId === undefined) return;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: [pickerScript] });
+    await clearError(tabId);
+  } catch (err) {
+    await flashError(tabId, `Can't run on this page (${errorMessage(err)})`);
+  }
+}
 
 async function convertToMarkdown(html: string, pageTitle: string): Promise<Result<ConvertedMarkdown>> {
   const stored = await chrome.storage.local.get("anthropicApiKey");

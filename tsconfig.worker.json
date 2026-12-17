@@ -3,7 +3,7 @@
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/worker.tsbuildinfo",
     "lib": ["ES2022", "WebWorker"],
-    "types": ["chrome", "vite/client"]
+    "types": ["chrome", "vite/client", "@crxjs/vite-plugin/client"]
   },
   "include": ["src/background", "src/lib", "src/shared"]
 }

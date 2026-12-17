@@ -1,5 +1,4 @@
-// Chrome Robot - Content Script
-// IIFE with double-injection guard
+// Chrome Robot - element picker (injected into the page on demand)
 
 import { errorMessage, sendToBackground } from "../shared/messages";
 
@@ -22,18 +21,19 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+declare global {
+  interface Window {
+    __chromeRobotPicker?: { start(): void };
+  }
+}
+
+// Injected on demand by the background each time the menu item is clicked.
+// The first injection sets up the picker; later ones just restart it.
 (function () {
-  if (
-    (window as Window & { __chromeRobotInjected?: boolean })
-      .__chromeRobotInjected
-  ) {
+  if (window.__chromeRobotPicker) {
+    window.__chromeRobotPicker.start();
     return;
   }
-  (
-    window as Window & { __chromeRobotInjected?: boolean }
-  ).__chromeRobotInjected = true;
-
-  console.log("[Chrome Robot] Content script loaded on:", window.location.href);
 
   // ---------- Picker state ----------
   type PickerState = "idle" | "picking" | "converting";
@@ -226,16 +226,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
     }, 100);
   }
 
-  // ---------- Message listener ----------
-  chrome.runtime.onMessage.addListener((message: unknown) => {
-    if (
-      typeof message === "object" &&
-      message !== null &&
-      "type" in message &&
-      message.type === "start-picker"
-    ) {
-      enterPickerMode();
-    }
-    return false;
-  });
+  window.__chromeRobotPicker = { start: enterPickerMode };
+  enterPickerMode();
 })();
