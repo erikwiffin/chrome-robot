@@ -4,7 +4,7 @@ import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, "..", "public");
-const source = path.join(publicDir, "chrome-robot.png");
+const source = path.join(__dirname, "..", "assets", "icon-source.png");
 
 const sizes = [16, 32, 48, 128, 256];
 

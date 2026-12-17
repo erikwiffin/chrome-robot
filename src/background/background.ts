@@ -1,26 +1,17 @@
 // Chrome Robot - Background Service Worker (MV3)
 // All addListener calls must be at top level (not inside async functions)
 
-interface Status {
-  enabled: boolean;
-}
-
 interface MessageRequest {
-  type: "GET_STATUS" | "SET_STATUS" | "ELEMENT_SELECTED";
-  payload?: Partial<Status> | { innerHTML: string; pageTitle: string };
+  type: "ELEMENT_SELECTED";
+  payload: { innerHTML: string; pageTitle: string };
 }
 
 interface MessageResponse {
   success: boolean;
-  data?: Status;
   error?: string;
 }
 
-enum MODELS {
-  OPUS = "claude-opus-4-6",
-  SONNET = "claude-sonnet-4-6",
-  HAIKU = "claude-haiku-4-5-20251001",
-}
+const MODEL = "claude-haiku-4-5-20251001";
 
 function sanitizeFilename(title: string): string {
   const sanitized = title.replace(/[/\\:*?"<>|]/g, "-").trim();
@@ -35,23 +26,14 @@ async function sendToTab(tabId: number, message: object): Promise<void> {
   }
 }
 
-// Initialize storage with defaults on install, and register context menu
+// Register context menus on install/update
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.storage.local.set({ enabled: false }, () => {
-    console.log("[Chrome Robot] Extension installed, storage initialized.");
-  });
-
-  chrome.contextMenus.remove("convert-to-markdown", () => {
-    void chrome.runtime.lastError; // suppress "does not exist" error
+  chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "convert-to-markdown",
       title: "Convert to Markdown",
       contexts: ["all"],
     });
-  });
-
-  chrome.contextMenus.remove("open-in-firefox", () => {
-    void chrome.runtime.lastError;
     chrome.contextMenus.create({
       id: "open-in-firefox",
       title: "Open in Firefox",
@@ -96,39 +78,6 @@ chrome.runtime.onMessage.addListener(
     sender: chrome.runtime.MessageSender,
     sendResponse: (response: MessageResponse) => void,
   ) => {
-    if (request.type === "GET_STATUS") {
-      chrome.storage.local.get(["enabled"], (result) => {
-        if (chrome.runtime.lastError) {
-          sendResponse({
-            success: false,
-            error: chrome.runtime.lastError.message,
-          });
-          return;
-        }
-        sendResponse({
-          success: true,
-          data: { enabled: result["enabled"] === true },
-        });
-      });
-      return true;
-    }
-
-    if (request.type === "SET_STATUS" && request.payload !== undefined) {
-      const payload = request.payload as Partial<Status>;
-      const { enabled } = payload;
-      chrome.storage.local.set({ enabled }, () => {
-        if (chrome.runtime.lastError) {
-          sendResponse({
-            success: false,
-            error: chrome.runtime.lastError.message,
-          });
-          return;
-        }
-        sendResponse({ success: true, data: { enabled: enabled ?? false } });
-      });
-      return true;
-    }
-
     if (request.type === "ELEMENT_SELECTED") {
       const tabId = sender.tab?.id;
       if (!tabId) {
@@ -136,10 +85,7 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
 
-      const { innerHTML, pageTitle } = request.payload as {
-        innerHTML: string;
-        pageTitle: string;
-      };
+      const { innerHTML, pageTitle } = request.payload;
 
       chrome.storage.local.get(["anthropicApiKey"], async (result) => {
         const apiKey = result["anthropicApiKey"] as string | undefined;
@@ -166,7 +112,7 @@ chrome.runtime.onMessage.addListener(
                 "anthropic-dangerous-direct-browser-access": "true",
               },
               body: JSON.stringify({
-                model: MODELS.HAIKU,
+                model: MODEL,
                 max_tokens: 8192,
                 system:
                   "You are an expert at converting HTML to clean, well-formatted Markdown. Convert the provided HTML to Markdown. Output only the Markdown, no preamble or explanation.",

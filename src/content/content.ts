@@ -186,12 +186,7 @@
   }
 
   // ---------- Message listener ----------
-  chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
-    if (request.type === "PING") {
-      sendResponse({ success: true, url: window.location.href });
-      return true;
-    }
-
+  chrome.runtime.onMessage.addListener((request) => {
     if (request.type === "ENTER_PICKER_MODE") {
       enterPickerMode();
       return false;
@@ -215,19 +210,5 @@
       showError(message);
       return false;
     }
-  });
-
-  // MutationObserver skeleton for watching DOM changes
-  const observer = new MutationObserver((mutations) => {
-    for (const mutation of mutations) {
-      if (mutation.type === "childList" && mutation.addedNodes.length > 0) {
-        // Handle DOM changes here
-      }
-    }
-  });
-
-  observer.observe(document.body, {
-    childList: true,
-    subtree: true,
   });
 })();
