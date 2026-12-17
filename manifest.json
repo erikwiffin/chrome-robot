@@ -13,7 +13,7 @@
     "default_title": "Chrome Robot"
   },
   "background": {
-    "service_worker": "src/background/background.ts",
+    "service_worker": "src/background/index.ts",
     "type": "module"
   },
   "options_ui": {
