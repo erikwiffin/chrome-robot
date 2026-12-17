@@ -1,14 +1,150 @@
-// Chrome Robot - element picker (injected into the page on demand)
+// Chrome Robot - element picker, injected into the page on demand by the
+// background service worker each time "Convert to Markdown" is clicked.
 
-import { errorMessage, sendToBackground } from "../shared/messages";
+import { errorMessage, sendToBackground, type ConvertResult } from "../shared/messages";
 import { cleanHtml } from "./clean-html";
+import { Overlay } from "./overlay";
+
+declare global {
+  interface Window {
+    __chromeRobotPicker?: Picker;
+  }
+}
 
 /** Give up waiting for the background after this long. */
 const CONVERT_TIMEOUT_MS = 3 * 60 * 1000;
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+/** Events swallowed while picking so the page never reacts to them. */
+const BLOCKED_EVENTS = [
+  "pointerdown",
+  "pointerup",
+  "mousedown",
+  "mouseup",
+  "click",
+  "auxclick",
+  "dblclick",
+] as const;
+
+type State = "idle" | "picking" | "converting";
+
+export class Picker {
+  private state: State = "idle";
+  private overlay: Overlay | null = null;
+  private hovered: Element | null = null;
+
+  constructor(
+    private readonly win: Window = window,
+    private readonly convert: (html: string, title: string) => Promise<ConvertResult> = (html, pageTitle) =>
+      withTimeout(sendToBackground({ type: "convert-element", html, pageTitle }), CONVERT_TIMEOUT_MS),
+  ) {}
+
+  get currentState(): State {
+    return this.state;
+  }
+
+  start(): void {
+    if (this.state === "picking") return;
+    if (this.state === "converting") {
+      this.ui().toast("warning", "A conversion is already in progress.");
+      return;
+    }
+    this.state = "picking";
+    this.ui().setStatus("Click an element to convert it to Markdown — Esc to cancel");
+    const opts = { capture: true };
+    this.win.addEventListener("mousemove", this.onMouseMove, opts);
+    this.win.addEventListener("keydown", this.onKeyDown, opts);
+    this.win.addEventListener("scroll", this.onViewportChange, { capture: true, passive: true });
+    this.win.addEventListener("resize", this.onViewportChange, { passive: true });
+    for (const type of BLOCKED_EVENTS) this.win.addEventListener(type, this.onPointer, opts);
+  }
+
+  cancel(): void {
+    if (this.state !== "picking") return;
+    this.stopPicking();
+    this.state = "idle";
+  }
+
+  /** Remove every listener and highlight added by start(). */
+  private stopPicking(): void {
+    const opts = { capture: true };
+    this.win.removeEventListener("mousemove", this.onMouseMove, opts);
+    this.win.removeEventListener("keydown", this.onKeyDown, opts);
+    this.win.removeEventListener("scroll", this.onViewportChange, opts);
+    this.win.removeEventListener("resize", this.onViewportChange);
+    for (const type of BLOCKED_EVENTS) this.win.removeEventListener(type, this.onPointer, opts);
+    this.hovered = null;
+    this.overlay?.highlight(null);
+    this.overlay?.setStatus(null);
+  }
+
+  private async select(target: Element): Promise<void> {
+    this.stopPicking();
+    this.state = "converting";
+    const ui = this.ui();
+    ui.setStatus("Converting to Markdown…");
+    try {
+      const result = await this.convert(cleanHtml(target), this.win.document.title);
+      if (!result.ok) {
+        ui.toast("error", result.error);
+      } else if (result.truncated) {
+        ui.toast(
+          "warning",
+          `Saved ${result.filename}, but it is incomplete: the output hit the model's length limit.`,
+        );
+      } else {
+        ui.toast("success", `Saved ${result.filename}`);
+      }
+    } catch (err) {
+      ui.toast("error", errorMessage(err));
+    } finally {
+      ui.setStatus(null);
+      this.state = "idle";
+    }
+  }
+
+  private ui(): Overlay {
+    if (!this.overlay?.host.isConnected) this.overlay = new Overlay(this.win.document);
+    return this.overlay;
+  }
+
+  private readonly onMouseMove = (e: MouseEvent): void => {
+    const target = e.target;
+    if (!isElement(target) || target === this.overlay?.host) return;
+    if (target !== this.hovered) {
+      this.hovered = target;
+      this.overlay?.highlight(target);
+    }
+  };
+
+  private readonly onViewportChange = (): void => {
+    if (this.hovered) this.overlay?.highlight(this.hovered);
+  };
+
+  private readonly onPointer = (e: Event): void => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.type !== "click" || (e as MouseEvent).button !== 0) return;
+    const target = e.target;
+    if (isElement(target) && target !== this.overlay?.host) {
+      void this.select(target);
+    }
+  };
+
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    this.cancel();
+  };
+}
+
+function isElement(target: EventTarget | null): target is Element {
+  return (target as Node | null)?.nodeType === Node.ELEMENT_NODE;
+}
+
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Timed out waiting for conversion")), ms);
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for the conversion.")), ms);
     promise.then(
       (value) => {
         clearTimeout(timer);
@@ -22,197 +158,9 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-declare global {
-  interface Window {
-    __chromeRobotPicker?: { start(): void };
-  }
+// Entry point when injected. The first injection creates the picker;
+// later ones restart the existing instance. Skipped under test.
+if (!import.meta.env?.VITEST) {
+  window.__chromeRobotPicker ??= new Picker();
+  window.__chromeRobotPicker.start();
 }
-
-// Injected on demand by the background each time the menu item is clicked.
-// The first injection sets up the picker; later ones just restart it.
-(function () {
-  if (window.__chromeRobotPicker) {
-    window.__chromeRobotPicker.start();
-    return;
-  }
-
-  // ---------- Picker state ----------
-  type PickerState = "idle" | "picking" | "converting";
-  let pickerState: PickerState = "idle";
-
-  let indicatorEl: HTMLDivElement | null = null;
-  let currentHighlighted: HTMLElement | null = null;
-  let savedOutline = "";
-  let savedBgColor = "";
-
-  // ---------- Indicator bar ----------
-  function showIndicator(text: string): void {
-    if (!indicatorEl) {
-      indicatorEl = document.createElement("div");
-      indicatorEl.id = "chrome-robot-indicator";
-      Object.assign(indicatorEl.style, {
-        position: "fixed",
-        top: "0",
-        left: "0",
-        width: "100%",
-        padding: "8px 16px",
-        background: "#1a73e8",
-        color: "#fff",
-        fontSize: "14px",
-        fontFamily: "sans-serif",
-        zIndex: "2147483647",
-        boxSizing: "border-box",
-        textAlign: "center",
-      });
-      document.documentElement.appendChild(indicatorEl);
-    }
-    indicatorEl.textContent = text;
-  }
-
-  function removeIndicator(): void {
-    if (indicatorEl) {
-      indicatorEl.remove();
-      indicatorEl = null;
-    }
-  }
-
-  // ---------- Error overlay ----------
-  function showError(message: string): void {
-    const el = document.createElement("div");
-    Object.assign(el.style, {
-      position: "fixed",
-      bottom: "16px",
-      right: "16px",
-      maxWidth: "320px",
-      padding: "12px 16px",
-      background: "#d93025",
-      color: "#fff",
-      fontSize: "13px",
-      fontFamily: "sans-serif",
-      borderRadius: "4px",
-      zIndex: "2147483647",
-      boxShadow: "0 2px 8px rgba(0,0,0,0.3)",
-    });
-    el.textContent = message;
-    document.documentElement.appendChild(el);
-    setTimeout(() => el.remove(), 4000);
-  }
-
-  // ---------- Highlight helpers ----------
-  function highlightElement(el: HTMLElement): void {
-    savedOutline = el.style.outline;
-    savedBgColor = el.style.backgroundColor;
-    el.style.outline = "2px solid #1a73e8";
-    el.style.backgroundColor = "rgba(26,115,232,0.08)";
-    currentHighlighted = el;
-  }
-
-  function unhighlightElement(el: HTMLElement): void {
-    el.style.outline = savedOutline;
-    el.style.backgroundColor = savedBgColor;
-    currentHighlighted = null;
-  }
-
-  // ---------- Event handlers ----------
-  function handleMouseOver(e: MouseEvent): void {
-    const target = e.target as HTMLElement;
-    if (!target || target === indicatorEl) return;
-    if (currentHighlighted && currentHighlighted !== target) {
-      unhighlightElement(currentHighlighted);
-    }
-    highlightElement(target);
-  }
-
-  function handleMouseOut(e: MouseEvent): void {
-    const target = e.target as HTMLElement;
-    if (!target || target === indicatorEl) return;
-    if (currentHighlighted === target) {
-      unhighlightElement(target);
-    }
-  }
-
-  function handleClick(e: MouseEvent): void {
-    e.preventDefault();
-    e.stopPropagation();
-
-    const target = e.target as HTMLElement;
-    if (target === indicatorEl) return;
-
-    if (currentHighlighted) {
-      unhighlightElement(currentHighlighted);
-    }
-
-    removePickerListeners();
-    pickerState = "converting";
-    showIndicator("Converting — please wait\u2026");
-
-    void convert(target);
-  }
-
-  async function convert(target: HTMLElement): Promise<void> {
-    try {
-      const result = await withTimeout(
-        sendToBackground({
-          type: "convert-element",
-          html: cleanHtml(target),
-          pageTitle: document.title,
-        }),
-        CONVERT_TIMEOUT_MS,
-      );
-      if (result.ok && result.truncated) {
-        showError(
-          `Saved ${result.filename}, but it is incomplete: the output hit the model's length limit.`,
-        );
-      } else if (!result.ok) {
-        showError(result.error);
-      }
-    } catch (err) {
-      showError(errorMessage(err));
-    } finally {
-      removeIndicator();
-      pickerState = "idle";
-    }
-  }
-
-  function handleKeyDown(e: KeyboardEvent): void {
-    if (e.key === "Escape") {
-      if (currentHighlighted) {
-        unhighlightElement(currentHighlighted);
-      }
-      removePickerListeners();
-      removeIndicator();
-      pickerState = "idle";
-    }
-  }
-
-  // ---------- Picker lifecycle ----------
-  function removePickerListeners(): void {
-    document.removeEventListener("mouseover", handleMouseOver);
-    document.removeEventListener("mouseout", handleMouseOut);
-    document.removeEventListener("click", handleClick, true);
-    document.removeEventListener("keydown", handleKeyDown);
-  }
-
-  function enterPickerMode(): void {
-    if (pickerState !== "idle") {
-      // Force-reset from a stuck state (e.g. previous conversion failed)
-      removePickerListeners();
-      removeIndicator();
-      if (currentHighlighted) {
-        unhighlightElement(currentHighlighted);
-      }
-      pickerState = "idle";
-    }
-    pickerState = "picking";
-    showIndicator(
-      "Element Picker Active \u2014 Click to select | Esc to cancel",
-    );
-    document.addEventListener("mouseover", handleMouseOver);
-    document.addEventListener("mouseout", handleMouseOut);
-    document.addEventListener("click", handleClick, true);
-    document.addEventListener("keydown", handleKeyDown);
-  }
-
-  window.__chromeRobotPicker = { start: enterPickerMode };
-  enterPickerMode();
-})();
