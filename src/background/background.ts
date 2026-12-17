@@ -3,6 +3,7 @@
 
 import pickerScript from "../content/picker.ts?script&iife";
 import { errorMessage, handleMessages } from "../shared/messages";
+import { getSettings } from "../shared/settings";
 import { convertElement } from "./features/markdown";
 import { clearError, flashError } from "./badge";
 
@@ -51,6 +52,11 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 async function startPicker(tabId: number | undefined): Promise<void> {
   if (tabId === undefined) return;
+  if (!(await getSettings()).apiKey) {
+    await flashError(tabId, "Add your Anthropic API key in the options page first.");
+    await chrome.runtime.openOptionsPage();
+    return;
+  }
   try {
     await chrome.scripting.executeScript({ target: { tabId }, files: [pickerScript] });
     await clearError(tabId);
@@ -58,6 +64,10 @@ async function startPicker(tabId: number | undefined): Promise<void> {
     await flashError(tabId, `Can't run on this page (${errorMessage(err)})`);
   }
 }
+
+chrome.action.onClicked.addListener(() => {
+  void chrome.runtime.openOptionsPage();
+});
 
 handleMessages({
   "convert-element": ({ html, pageTitle }) => convertElement(html, pageTitle),

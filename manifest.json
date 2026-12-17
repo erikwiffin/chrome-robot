@@ -4,17 +4,21 @@
   "version": "0.2.0",
   "description": "Convert page elements to Markdown with Claude, and open pages in Firefox.",
   "action": {
-    "default_popup": "src/popup/popup.html",
     "default_icon": {
       "16": "icon16.png",
       "32": "icon32.png",
       "48": "icon48.png",
       "128": "icon128.png"
-    }
+    },
+    "default_title": "Chrome Robot"
   },
   "background": {
     "service_worker": "src/background/background.ts",
     "type": "module"
+  },
+  "options_ui": {
+    "page": "src/options/options.html",
+    "open_in_tab": true
   },
   "permissions": [
     "storage",
